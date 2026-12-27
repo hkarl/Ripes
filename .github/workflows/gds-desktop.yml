@@ -3,8 +3,10 @@ name: GDS desktop release
 # Builds desktop packages of this branch for macOS, Windows and Linux and
 # publishes them as a GitHub release when a tag "gds-*" is pushed. The build
 # and packaging steps follow mac-release.yml, windows-release.yml and
-# linux-release.yml (Release builds only). A manual run builds the packages
-# as workflow artifacts without creating a release.
+# linux-release.yml (Release builds only). Each job uploads its own package
+# to the release, so that a job which failed (e.g. because no macOS runner was
+# available) can be re-run later with "gh run rerun <run id> --failed".
+# A manual run builds the packages as workflow artifacts only.
 
 on:
   workflow_dispatch:
@@ -13,16 +15,14 @@ on:
       - 'gds-*'
 
 permissions:
-  contents: read
+  contents: write
 
 env:
   QT_VERSION: '6.10.3'
 
 jobs:
   mac:
-    # The arm64 macOS runners (macos-latest) are often not available due to
-    # capacity constraints; the Intel runner builds the same universal app.
-    runs-on: macos-15-intel
+    runs-on: macos-latest
     steps:
     - name: checkout sources
       uses: actions/checkout@v4
@@ -67,6 +67,18 @@ jobs:
       with:
         name: mac
         path: Ripes-GDS-mac-universal.zip
+
+    - name: publish to release
+      if: startsWith(github.ref, 'refs/tags/gds-')
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        GH_REPO: ${{ github.repository }}
+      run: |
+        gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1 || \
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "Ripes GDS build $GITHUB_REF_NAME" \
+            --notes-file .github/gds-release-notes.md || true
+        gh release upload "$GITHUB_REF_NAME" Ripes-GDS-mac-universal.zip --clobber
 
   windows:
     runs-on: windows-latest
@@ -124,6 +136,18 @@ jobs:
       with:
         name: windows
         path: Ripes-GDS-win-x86_64.zip
+
+    - name: publish to release
+      if: startsWith(github.ref, 'refs/tags/gds-')
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        GH_REPO: ${{ github.repository }}
+      run: |
+        gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1 || \
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "Ripes GDS build $GITHUB_REF_NAME" \
+            --notes-file .github/gds-release-notes.md || true
+        gh release upload "$GITHUB_REF_NAME" Ripes-GDS-win-x86_64.zip --clobber
 
   linux:
     runs-on: ubuntu-22.04
@@ -184,31 +208,15 @@ jobs:
         name: linux
         path: Ripes-GDS-linux-x86_64.AppImage
 
-  release:
-    # Publish even if the macOS build fails; its package can be added later.
-    if: >-
-      always() && startsWith(github.ref, 'refs/tags/gds-') &&
-      needs.windows.result == 'success' && needs.linux.result == 'success'
-    needs: [mac, windows, linux]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-    - uses: actions/download-artifact@v4
-      with:
-        path: dist
-        merge-multiple: true
+    - name: publish to release
+      if: startsWith(github.ref, 'refs/tags/gds-')
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        GH_REPO: ${{ github.repository }}
+      run: |
+        gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1 || \
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "Ripes GDS build $GITHUB_REF_NAME" \
+            --notes-file .github/gds-release-notes.md || true
+        gh release upload "$GITHUB_REF_NAME" Ripes-GDS-linux-x86_64.AppImage --clobber
 
-    - name: publish release
-      uses: softprops/action-gh-release@v2
-      with:
-        name: Ripes GDS build ${{ github.ref_name }}
-        body: |
-          Ripes with two fixes to the cache view, for the GDS course. Built from commit ${{ github.sha }}.
-
-          The cache view now shows stored values right after a store when stepping (mortbopet/Ripes#511). Unaligned accesses that span two cache lines access both lines (mortbopet/Ripes#512).
-
-          The packages are not signed. On macOS, unzip the archive, then right-click Ripes.app and choose Open; or run `xattr -dr com.apple.quarantine Ripes.app` once. On Windows, unzip the archive and start Ripes.exe; if SmartScreen warns, choose "More info" and "Run anyway". On Linux, make the AppImage executable with `chmod +x` and start it.
-
-          A version that runs in the browser is at https://hkarl.github.io/Ripes/.
-        files: dist/*
