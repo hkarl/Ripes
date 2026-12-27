@@ -1,0 +1,208 @@
+name: GDS desktop release
+
+# Builds desktop packages of this branch for macOS, Windows and Linux and
+# publishes them as a GitHub release when a tag "gds-*" is pushed. The build
+# and packaging steps follow mac-release.yml, windows-release.yml and
+# linux-release.yml (Release builds only). A manual run builds the packages
+# as workflow artifacts without creating a release.
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'gds-*'
+
+permissions:
+  contents: read
+
+env:
+  QT_VERSION: '6.10.3'
+
+jobs:
+  mac:
+    runs-on: macos-latest
+    steps:
+    - name: checkout sources
+      uses: actions/checkout@v4
+      with:
+        submodules: recursive
+        fetch-depth: 0
+
+    - name: ccache
+      uses: hendrikmuhs/ccache-action@v1.2
+      with:
+        key: gds-mac
+
+    - name: setup Homebrew
+      run: brew install autoconf automake libtool xz pkg-config libgit2 libjpg libpng libmtp svg2png
+
+    - name: Install Qt
+      uses: jurplel/install-qt-action@v4
+      with:
+        py7zrversion: '>=0.20.2'
+        version: ${{ env.QT_VERSION }}
+        host: 'mac'
+        target: 'desktop'
+        arch: 'clang_64'
+        modules: 'qtcharts'
+
+    - name: build Ripes
+      run: |
+        cmake -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache .
+        make -j3
+
+    - name: package
+      run: |
+        macdeployqt Ripes.app
+        plutil -replace NSHighResolutionCapable -bool true Ripes.app/Contents/Info.plist
+        sh .github/workflows/scripts/svg2icns.sh resources/icons/logo.svg
+        mv logo.icns Ripes.app/Contents/Resources
+        plutil -replace CFBundleIconFile -string logo.icns Ripes.app/Contents/Info.plist
+        chmod +x Ripes.app/Contents/MacOS/Ripes
+        ditto -c -k --keepParent Ripes.app Ripes-GDS-mac-universal.zip
+
+    - uses: actions/upload-artifact@v4
+      with:
+        name: mac
+        path: Ripes-GDS-mac-universal.zip
+
+  windows:
+    runs-on: windows-latest
+    steps:
+    - name: get container ready for build
+      uses: ilammy/msvc-dev-cmd@v1
+    - uses: seanmiddleditch/gha-setup-ninja@master
+
+    - name: Install Qt
+      uses: jurplel/install-qt-action@v4
+      with:
+        py7zrversion: '>=0.20.2'
+        version: ${{ env.QT_VERSION }}
+        host: 'windows'
+        target: 'desktop'
+        arch: 'win64_msvc2022_64'
+        modules: 'qtcharts'
+
+    - name: checkout sources
+      uses: actions/checkout@v4
+      with:
+        submodules: recursive
+        fetch-depth: 0
+
+    - name: ccache
+      uses: hendrikmuhs/ccache-action@v1.2
+      with:
+        key: gds-windows
+        variant: sccache
+
+    - name: build Ripes
+      shell: bash
+      run: |
+        cmake -GNinja \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_C_COMPILER=cl \
+        -DCMAKE_CXX_COMPILER=cl \
+        -DCMAKE_C_COMPILER_LAUNCHER=sccache \
+        -DCMAKE_CXX_COMPILER_LAUNCHER=sccache \
+        -DCMAKE_POLICY_DEFAULT_CMP0141=NEW \
+        -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded
+        cmake --build .
+
+    - name: package
+      shell: bash
+      run: |
+        mkdir Ripes-GDS
+        pushd Ripes-GDS
+        mv ../Ripes.exe .
+        windeployqt.exe -svg --release --no-compiler-runtime --no-opengl-sw --no-translations Ripes.exe
+        popd
+        7z a -r Ripes-GDS-win-x86_64.zip Ripes-GDS
+
+    - uses: actions/upload-artifact@v4
+      with:
+        name: windows
+        path: Ripes-GDS-win-x86_64.zip
+
+  linux:
+    runs-on: ubuntu-22.04
+    steps:
+    - name: get container ready for build
+      run: |
+        sudo apt-get update
+        DEBIAN_FRONTEND=noninteractive sudo apt-get install -y -q --force-yes \
+        automake cmake git wget libfuse2 desktop-file-utils tree \
+        build-essential libgl1-mesa-dev libxkbcommon-x11-0 libpulse-dev \
+        libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 \
+        libxcb-xinerama0 libxcb-composite0 libxcb-cursor0 libxcb-damage0 \
+        libxcb-dpms0 libxcb-dri2-0 libxcb-dri3-0 libxcb-ewmh2 libxcb-glx0 \
+        libxcb-present0 libxcb-randr0 libxcb-record0 libxcb-render0 libxcb-res0 \
+        libxcb-screensaver0 libxcb-shape0 libxcb-shm0 libxcb-sync1 libxcb-util1 libegl1 \
+        ninja-build
+
+    - name: Install Qt
+      uses: jurplel/install-qt-action@v4
+      with:
+        py7zrversion: '>=0.20.2'
+        version: ${{ env.QT_VERSION }}
+        host: 'linux'
+        target: 'desktop'
+        arch: 'linux_gcc_64'
+        modules: 'qtcharts'
+
+    - name: checkout sources
+      uses: actions/checkout@v4
+      with:
+        submodules: recursive
+        fetch-depth: 0
+
+    - name: ccache
+      uses: hendrikmuhs/ccache-action@v1.2
+      with:
+        key: gds-linux
+
+    - name: build Ripes
+      run: |
+        cmake -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache . -GNinja
+        ninja
+
+    - name: package
+      run: |
+        mkdir -p appdir/usr/bin/
+        mv Ripes appdir/usr/bin/
+        wget -c -nv "https://github.com/probonopd/linuxdeployqt/releases/download/continuous/linuxdeployqt-continuous-x86_64.AppImage"
+        chmod a+x linuxdeployqt-continuous-x86_64.AppImage
+        export VERSION=GDS-linux # linuxdeployqt uses this for naming the package
+        ./linuxdeployqt-continuous-x86_64.AppImage --appimage-extract-and-run appdir/usr/share/applications/*.desktop \
+          -appimage -verbose=2 -extra-plugins=iconengines
+        mv Ripes*.AppImage Ripes-GDS-linux-x86_64.AppImage
+
+    - uses: actions/upload-artifact@v4
+      with:
+        name: linux
+        path: Ripes-GDS-linux-x86_64.AppImage
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/gds-')
+    needs: [mac, windows, linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+    - uses: actions/download-artifact@v4
+      with:
+        path: dist
+        merge-multiple: true
+
+    - name: publish release
+      uses: softprops/action-gh-release@v2
+      with:
+        name: Ripes GDS build ${{ github.ref_name }}
+        body: |
+          Ripes with two fixes to the cache view, for the GDS course. Built from commit ${{ github.sha }}.
+
+          The cache view now shows stored values right after a store when stepping (mortbopet/Ripes#511). Unaligned accesses that span two cache lines access both lines (mortbopet/Ripes#512).
+
+          The packages are not signed. On macOS, unzip the archive, then right-click Ripes.app and choose Open; or run `xattr -dr com.apple.quarantine Ripes.app` once. On Windows, unzip the archive and start Ripes.exe; if SmartScreen warns, choose "More info" and "Run anyway". On Linux, make the AppImage executable with `chmod +x` and start it.
+
+          A version that runs in the browser is at https://hkarl.github.io/Ripes/.
+        files: dist/*
