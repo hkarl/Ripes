@@ -174,7 +174,8 @@ jobs:
         export VERSION=GDS-linux # linuxdeployqt uses this for naming the package
         ./linuxdeployqt-continuous-x86_64.AppImage --appimage-extract-and-run appdir/usr/share/applications/*.desktop \
           -appimage -verbose=2 -extra-plugins=iconengines
-        mv Ripes*.AppImage Ripes-GDS-linux-x86_64.AppImage
+        ls -la Ripes*.AppImage
+        test -f Ripes-GDS-linux-x86_64.AppImage
 
     - uses: actions/upload-artifact@v4
       with:
